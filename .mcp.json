@@ -1,0 +1,10 @@
+{
+  "mcpServers": {
+    "qelectrotech": {
+      "command": "qet-mcp",
+      "env": {
+        "QET_WORKSPACE": "./proyectos"
+      }
+    }
+  }
+}

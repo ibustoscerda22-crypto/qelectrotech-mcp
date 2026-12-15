@@ -1,0 +1,132 @@
+# QElectroTech MCP
+
+Servidor [MCP](https://modelcontextprotocol.io) para crear y editar esquemas eléctricos de
+[QElectroTech](https://qelectrotech.org) (`.qet`) desde Claude u otro cliente MCP, sin la aplicación
+de escritorio. Funciona en local, en una sesión de Claude Code en la nube o desplegado como servicio HTTP.
+
+Los `.qet` generados se abren directamente en QElectroTech, que traza el recorrido final de los conductores.
+
+## Qué puede hacer
+
+| Área | Herramientas |
+|---|---|
+| Biblioteca de símbolos (~9000, colección oficial) | `search_elements`, `list_categories`, `get_element` |
+| Proyectos | `create_project`, `list_projects`, `get_project`, `set_project_title`, `delete_project` |
+| Folios (hojas) | `add_folio`, `update_folio` (cajetín), `remove_folio` |
+| Símbolos | `add_element` (por celda `B3` o píxeles), `update_element`, `remove_element`, `get_terminals` |
+| Conductores | `connect`, `connect_many`, `update_conductor`, `remove_conductor` |
+| Revisión e informes | `render_folio` (vista previa SVG), `validate_project`, `export_bom` (lista de materiales CSV), `export_wire_list` (lista de cableado CSV) |
+| Intercambio | `download_project`, `upload_project` |
+
+La búsqueda entiende español, inglés y francés, y términos habituales como *guardamotor*,
+*termomagnético*, *bornera* o *seta*.
+
+## Instalación
+
+```bash
+pip install git+<url-de-este-repositorio>
+```
+
+o, desde una copia local:
+
+```bash
+pip install -e .
+```
+
+La primera vez descarga la biblioteca oficial de símbolos (`qelectrotech-elements`, ~130 MB) con `git`
+y la indexa. Para hacerlo por adelantado:
+
+```bash
+qet-mcp --prefetch
+```
+
+### Variables de entorno
+
+| Variable | Uso | Por defecto |
+|---|---|---|
+| `QET_WORKSPACE` | carpeta donde se guardan los proyectos `.qet`, SVG y CSV | `~/qet-projects` |
+| `QET_ELEMENTS_DIR` | biblioteca de símbolos (si no existe, se clona) | `~/.cache/qet-mcp/qelectrotech-elements` |
+| `QET_MCP_TOKEN` | token obligatorio en modo HTTP (`Authorization: Bearer …`) | sin token |
+
+## Uso con Claude Code (local o en la nube)
+
+El repositorio incluye `.mcp.json`: al abrir Claude Code en esta carpeta el servidor `qelectrotech`
+queda disponible y guarda los proyectos en `./proyectos`. Para añadirlo a mano:
+
+```bash
+claude mcp add qelectrotech -e QET_WORKSPACE=$HOME/qet-projects -- qet-mcp
+```
+
+En sesiones de Claude Code en la nube, instala el paquete y precarga la biblioteca en el script de
+configuración del entorno, para que cada sesión empiece lista:
+
+```bash
+pip install -e qelectrotech-mcp && qet-mcp --prefetch
+```
+
+## Despliegue como servicio HTTP (nube)
+
+```bash
+docker build -t qet-mcp .
+```
+
+```bash
+docker run -p 8080:8080 -e QET_MCP_TOKEN=<token-largo-y-secreto> -v qet-data:/data qet-mcp
+```
+
+- Endpoint MCP: `http://<host>:8080/mcp` (transporte *streamable HTTP*); salud: `/healthz`.
+- La imagen ya trae la biblioteca de símbolos indexada.
+- Los proyectos se guardan en `/data`: monta un volumen persistente (en Cloud Run, un volumen de
+  Cloud Storage; en una VM, un disco).
+
+Conectar Claude Code al servicio:
+
+```bash
+claude mcp add --transport http qelectrotech https://<host>/mcp --header "Authorization: Bearer <token>"
+```
+
+> Los conectores personalizados de claude.ai piden OAuth; este servidor usa un token Bearer simple,
+> pensado para Claude Code, la API o clientes propios.
+
+## Ejemplo
+
+`examples/arranque_directo.py` crea un arranque directo de motor (folio de potencia con red, guardamotor,
+contactor y motor; folio de mando con pulsadores y bobina), lo valida y exporta vistas previas y listas.
+
+```bash
+QET_WORKSPACE=./proyectos python examples/arranque_directo.py
+```
+
+Pidiéndoselo a Claude: *«Crea un proyecto con el arranque estrella-triángulo del motor M2: potencia en el
+folio 1 y mando en el 2, cables de 2,5 mm² negros, y dame la lista de cableado.»*
+
+## Notas y límites
+
+- Coordenadas en píxeles (x a la derecha, y hacia abajo), ajustadas a la rejilla de 10 px. Las celdas
+  (`B3` = fila B, columna 3) siguen la numeración actual de QElectroTech, con columnas desde 1
+  (QElectroTech 0.9 las mostraba desde 0).
+- El archivo se marca como versión 0.90: lo abren sin avisos QElectroTech 0.9 y las versiones
+  posteriores. Comprobado abriendo los proyectos generados en QElectroTech 0.9.
+- Los conductores se guardan sin recorrido; QElectroTech lo calcula al abrir. La vista previa SVG
+  usa un trazado ortogonal aproximado.
+- Un conductor une dos bornes del mismo folio. Para continuar entre folios, usa los símbolos de
+  renvoi de folio (`100_folio_referencing`); el enlace entre ellos y las referencias cruzadas
+  maestro/esclavo (bobina ↔ contactos) se hacen todavía en QElectroTech.
+
+## Pruebas
+
+```bash
+QET_ELEMENTS_DIR=~/.cache/qet-mcp/qelectrotech-elements pytest
+```
+
+## Licencia
+
+GPL-2.0-or-later, como QElectroTech. Los símbolos que se incrustan en los proyectos proceden de la
+colección oficial `qelectrotech-elements` (licencia en su repositorio).
+
+## Capturas
+
+Proyecto generado por `examples/arranque_directo.py`, abierto en QElectroTech 0.9 (izquierda) y la vista
+previa SVG del MCP (derecha):
+
+<img src="docs/qelectrotech_folio1.png" height="420"> <img src="docs/vista_previa_folio1.png" height="420">
