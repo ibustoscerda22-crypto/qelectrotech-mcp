@@ -344,6 +344,32 @@ class QetProject:
             walk(coll, [])
         return out
 
+    def import_symbol(self, other: "QetProject", type_url: str) -> str:
+        """Copia la definición de un símbolo incrustado en otro proyecto (p. ej. símbolos propios PAT)."""
+        if self.embedded_definition(type_url) is not None:
+            return type_url
+        src = other.embedded_definition(type_url)
+        if src is None:
+            raise QetError(f"El proyecto de origen no contiene {type_url}")
+        parts = type_url[len("embed://"):].split("/")
+        node = self.root.find("collection")
+        if node is None:
+            node = _sub(self.root, "collection")
+        src_node = other.root.find("collection")
+        for p in parts[:-1]:
+            src_node = next((c for c in src_node.findall("category") if c.get("name") == p), None) \
+                if src_node is not None else None
+            nxt = next((c for c in node.findall("category") if c.get("name") == p), None)
+            if nxt is None:
+                nxt = _sub(node, "category", {"name": p})
+                names = src_node.find("names") if src_node is not None else None
+                if names is not None:
+                    nxt.append(copy.deepcopy(names))
+            node = nxt
+        holder = _sub(node, "element", {"name": parts[-1]})
+        holder.append(copy.deepcopy(src))
+        return type_url
+
     @staticmethod
     def ensure_terminal_uuids(definition: etree._Element, key: str) -> None:
         # Cada borne necesita UUID para que los conductores lo referencien.
@@ -664,7 +690,14 @@ class QetProject:
                 out.append({"element": "?", "terminal": "?", "error": "extremo no encontrado"})
                 continue
             el, t = end
-            out.append({"element": self.element_label(el) or self.element_name(el), "uuid": el.get("uuid"),
+            name = self.element_label(el) or self.element_name(el)
+            link = el.find("links_uuids/link_uuid")
+            defn = self.definition_of(el)
+            if link is not None and defn is not None and defn.get("link_type") in ("next_report", "previous_report"):
+                other = self.element_by_uuid(link.get("uuid"))
+                if other is not None:
+                    name = f"renvío {self.report_label(*other)}"
+            out.append({"element": name, "uuid": el.get("uuid"),
                         "terminal": t["name"] or f"#{t['index']}", "x": t["scene_x"], "y": t["scene_y"],
                         "orientation": t["scene_orientation"]})
         return out

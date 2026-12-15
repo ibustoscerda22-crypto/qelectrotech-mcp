@@ -388,19 +388,45 @@ def list_project_symbols(name: str, query: str = "") -> list[dict]:
     return [s for s in out if q in (s["symbol"] + " " + s["name"]).lower()] if q else out
 
 
+@mcp.tool(title="Importar símbolo")
+def import_symbol(name: str, from_project: str, symbol: str) -> dict:
+    """Copia al proyecto un símbolo incrustado en otro proyecto o plantilla (p. ej. un símbolo propio PAT de un
+    plano anterior). symbol: el 'symbol' que da list_project_symbols en el proyecto de origen."""
+    prj = open_project(name)
+    try:
+        src = open_project(from_project)
+    except QetError:
+        src = QetProject.load(template_path(from_project))
+    url = prj.import_symbol(src, symbol)
+    prj.save()
+    d = prj.embedded_definition(url)
+    return {"symbol": url, "terminals": [t.as_dict() for t in parse_terminals(d)]}
+
+
 @mcp.tool(title="Renvío entre folios")
-def add_folio_report(name: str, from_folio: str, from_cell: str, to_folio: str, to_cell: str,
-                     direction: Literal["right", "left", "down", "up"] = "right", comment: str = "") -> dict:
+def add_folio_report(name: str, from_folio: str, to_folio: str, from_cell: str = "", to_cell: str = "",
+                     direction: Literal["right", "left", "down", "up"] = "right", comment: str = "",
+                     from_x: float | None = None, from_y: float | None = None,
+                     to_x: float | None = None, to_y: float | None = None) -> dict:
     """Crea un par de renvíos enlazados para continuar un cable en otro folio (flecha de salida en from_folio y de
     llegada en to_folio), como en los planos PAT. Cada flecha muestra la posición de la otra (p. ej. '5-B2').
-    direction: hacia dónde apunta la flecha de salida. Devuelve los uuid para conectarlos con connect."""
+    Posición de cada flecha: celda (from_cell/to_cell, p. ej. 'I14') o píxeles (from_x/from_y, to_x/to_y) para
+    alinearla con un borne. direction: hacia dónde apunta la flecha de salida.
+    Devuelve los uuid para conectarlos con connect."""
     prj = open_project(name)
     d1, d2 = prj.folio(from_folio), prj.folio(to_folio)
     rot = {"right": 0, "down": 1, "left": 2, "up": 3}[direction]
+    def pos(d, cell, x, y):
+        if x is not None and y is not None:
+            return x, y
+        if not cell:
+            raise QetError("Indica la celda o las coordenadas x/y de cada flecha")
+        return prj.cell_to_xy(d, cell)
+
     going = prj.add_element(library, d1, "10_electric/10_allpole/100_folio_referencing/02going_arrow.elmt",
-                            *prj.cell_to_xy(d1, from_cell), "", rot, {"comment": comment})
+                            *pos(d1, from_cell, from_x, from_y), "", rot, {"comment": comment})
     coming = prj.add_element(library, d2, "10_electric/10_allpole/100_folio_referencing/01coming_arrow.elmt",
-                             *prj.cell_to_xy(d2, to_cell), "", rot, {"comment": comment})
+                             *pos(d2, to_cell, to_x, to_y), "", rot, {"comment": comment})
     prj.link_elements(going, coming)
     prj.refresh_report_texts()
     prj.save()

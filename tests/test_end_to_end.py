@@ -111,7 +111,7 @@ def test_reports_numbering_templates(ws: Path):
     s.add_folio("base", title="ACOMETIDA ELÉCTRICA.")
     s.add_folio("base", title="ALIMENTADORES")
     s.add_element("base", Q3P, label="TM-01", folio="2", cell="D7")
-    rep = s.add_folio_report("base", "2", "F14", "3", "A1")
+    rep = s.add_folio_report("base", from_folio="2", from_cell="F14", to_folio="3", to_cell="A1")
     assert rep["going"]["shows"] == "3-A1" and rep["coming"]["shows"] == "2-F14"
     s.connect("base", "TM-01", "2", rep["going"]["uuid"], "#0", folio="2", num="R-001")
     s.connect("base", "TM-01", "4", "TM-01", "6", folio="2", num="R-009")
