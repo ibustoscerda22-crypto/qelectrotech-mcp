@@ -13,7 +13,7 @@ from xml.sax.saxutils import escape
 
 from lxml import etree
 
-from .project import HEADER, QetProject, rotate
+from .project import HEADER, QetProject, first_column, rotate
 
 COLORS = {
     "black": "#000", "white": "#fff", "red": "#d00", "green": "#080", "blue": "#00c", "gray": "#888",
@@ -152,7 +152,7 @@ def render_folio_svg(project: QetProject, diagram: etree._Element, lang: str = "
     for c in range(g["cols"]):
         x = HEADER + c * g["colsize"]
         parts.append(f'<line x1="{x}" y1="0" x2="{x}" y2="{HEADER}" stroke="#000" stroke-width="0.5"/>')
-        parts.append(f'<text x="{x + g["colsize"] / 2}" y="14" font-size="9" text-anchor="middle">{c + 1}</text>')
+        parts.append(f'<text x="{x + g["colsize"] / 2}" y="14" font-size="9" text-anchor="middle">{c + first_column()}</text>')
     for r in range(g["rows"]):
         y = HEADER + r * g["rowsize"]
         parts.append(f'<line x1="0" y1="{y}" x2="{HEADER}" y2="{y}" stroke="#000" stroke-width="0.5"/>')
@@ -174,12 +174,22 @@ def render_folio_svg(project: QetProject, diagram: etree._Element, lang: str = "
         parts.append(f'<text x="{x + 4}" y="{H + 32}" font-size="10">{escape(v)}</text>')
 
     # Conductores (debajo de los símbolos)
+    idx = project._end_index(diagram)
     for c in diagram.iterfind("conductors/conductor"):
-        a = project.describe_end(diagram, c.get("element1"), c.get("terminal1"))
-        b = project.describe_end(diagram, c.get("element2"), c.get("terminal2"))
+        a, b = project.describe_ends(diagram, c, idx)
         if "x" not in a or "x" not in b:
             continue
-        pts = _route((a["x"], a["y"]), a["orientation"], (b["x"], b["y"]), b["orientation"])
+        segs = c.findall("segment")
+        if segs:  # recorrido guardado por QElectroTech
+            pts = [(a["x"], a["y"])]
+            for sg in segs:
+                L = _f(sg, "length")
+                px, py = pts[-1]
+                pts.append((px + L, py) if sg.get("orientation") == "horizontal" else (px, py + L))
+            if abs(pts[-1][0] - b["x"]) + abs(pts[-1][1] - b["y"]) > 1:
+                pts.append((b["x"], b["y"]))
+        else:
+            pts = _route((a["x"], a["y"]), a["orientation"], (b["x"], b["y"]), b["orientation"])
         col = WIRE_COLORS.get((c.get("conductor_color") or "").upper().replace("-", "").replace("/", ""), "#000")
         parts.append(f'<polyline points="{" ".join(f"{x:.1f},{y:.1f}" for x, y in pts)}" fill="none" '
                      f'stroke="{col}" stroke-width="1"/>')
@@ -203,19 +213,66 @@ def render_folio_svg(project: QetProject, diagram: etree._Element, lang: str = "
         else:
             parts.append('<rect x="-10" y="-10" width="20" height="20" fill="none" stroke="red"/>')
         parts.append("</g>")
+        info = project.element_info(el)
+        link = el.find("links_uuids/link_uuid")
+        if link is not None and defn is not None and defn.get("link_type") in ("next_report", "previous_report"):
+            other = project.element_by_uuid(link.get("uuid"))
+            if other is not None:  # QElectroTech recalcula este texto al abrir el proyecto
+                info = {**info, "label": project.report_label(*other)}
+        drawn_label = False
+        for dt in el.iterfind("dynamic_texts/dynamic_elmt_text"):
+            src = dt.get("text_from", "UserText")
+            key = dt.findtext("info_name") or ""
+            if src == "ElementInfo":
+                text = info.get(key) if info.get(key) is not None and (key == "label" and link is not None) \
+                    else (info.get(key) or (dt.findtext("text") or ""))
+            elif src == "CompositeText":
+                text = dt.findtext("text") or ""
+            else:
+                text = dt.findtext("text") or ""
+            if not text.strip():
+                continue
+            drawn_label |= key == "label"
+            lx, ly = rotate(_f(dt, "x"), _f(dt, "y"), ori)
+            size = _font_size(dt)
+            rot = _f(dt, "rotation") + 90 * ori
+            rot = rot % 360
+            tx, ty = x + lx, y + ly + size
+            tr = f' transform="rotate({rot} {x + lx} {y + ly})"' if rot else ""
+            weight = ' font-weight="bold"' if key == "label" else ""
+            frame = dt.get("frame") == "true"
+            for k, line in enumerate(text.splitlines() or [text]):
+                parts.append(f'<text x="{tx + (2 if frame else 0)}" y="{ty + k * size * 1.2}" font-size="{size}"{weight}{tr}>'
+                             f'{escape(line)}</text>')
+            if frame:
+                w = max(len(l) for l in text.splitlines() or [text]) * size * 0.6 + 4
+                h = size * 1.3 * len(text.splitlines() or [text])
+                parts.append(f'<rect x="{x + lx}" y="{y + ly + 1}" width="{w}" height="{h}" rx="3" fill="none" '
+                             f'stroke="#000" stroke-width="0.6"{tr}/>')
         label = project.element_label(el)
-        if label:
-            lx, ly = None, None
-            for dt in el.iterfind("dynamic_texts/dynamic_elmt_text"):
-                if (dt.findtext("info_name") or "") == "label":
-                    lx, ly = rotate(_f(dt, "x"), _f(dt, "y"), ori)
-                    ly += _font_size(dt)
-                    break
-            if lx is None:
-                w = _f(defn, "width", 20) if defn is not None else 20
-                hx = _f(defn, "hotspot_x", 10) if defn is not None else 10
-                hy = _f(defn, "hotspot_y", 10) if defn is not None else 10
-                lx, ly = rotate(w - hx + 4, -hy + 8, ori)
+        if label and not drawn_label:
+            w = _f(defn, "width", 20) if defn is not None else 20
+            hx = _f(defn, "hotspot_x", 10) if defn is not None else 10
+            hy = _f(defn, "hotspot_y", 10) if defn is not None else 10
+            lx, ly = rotate(w - hx + 4, -hy + 8, ori)
             parts.append(f'<text x="{x + lx}" y="{y + ly}" font-size="9" font-weight="bold">{escape(label)}</text>')
+
+    # Textos sueltos del folio (títulos, notas); pueden venir en HTML enriquecido
+    import re as _re
+    from html import unescape as _unescape
+    for inp in diagram.iterfind("inputs/input"):
+        raw = inp.get("text", "")
+        if "<html" in raw or "<p" in raw:
+            raw = _re.sub(r"<style.*?</style>", "", raw, flags=_re.S)
+            raw = _re.sub(r"<br\s*/?>|</p>", "\n", raw)
+            raw = _unescape(_re.sub(r"<[^>]+>", "", raw))
+        lines = [l.strip() for l in raw.strip().splitlines() if l.strip()]
+        if not lines:
+            continue
+        size = _font_size(inp, 9)
+        ix, iy, rot = _f(inp, "x"), _f(inp, "y"), _f(inp, "rotation")
+        tr = f' transform="rotate({rot} {ix} {iy})"' if rot else ""
+        for k, line in enumerate(lines):
+            parts.append(f'<text x="{ix}" y="{iy + size + k * size * 1.25}" font-size="{size}"{tr}>{escape(line)}</text>')
     parts.append("</svg>")
     return "\n".join(parts)

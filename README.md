@@ -16,6 +16,10 @@ Los `.qet` generados se abren directamente en QElectroTech, que traza el recorri
 | Símbolos | `add_element` (por celda `B3` o píxeles), `update_element`, `remove_element`, `get_terminals` |
 | Conductores | `connect`, `connect_many`, `update_conductor`, `remove_conductor` |
 | Revisión e informes | `render_folio` (vista previa SVG), `validate_project`, `export_bom` (lista de materiales CSV), `export_wire_list` (lista de cableado CSV) |
+| Renvíos y enlaces | `add_folio_report` (par de flechas enlazadas entre folios, muestran `folio-celda`), `link_elements` |
+| Estilo y numeración | `analyze_project` (aprende las convenciones de un plano), `next_wire_number` |
+| Plantillas | `save_template`, `list_templates`, `create_project(template=...)`, `get_titleblock`, `set_titleblock_text` |
+| Símbolos propios | `list_project_symbols` (símbolos incrustados en el proyecto, utilizables en `add_element`) |
 | Intercambio | `download_project`, `upload_project` |
 
 La búsqueda entiende español, inglés y francés, y términos habituales como *guardamotor*,
@@ -47,6 +51,7 @@ qet-mcp --prefetch
 | `QET_WORKSPACE` | carpeta donde se guardan los proyectos `.qet`, SVG y CSV | `~/qet-projects` |
 | `QET_ELEMENTS_DIR` | biblioteca de símbolos (si no existe, se clona) | `~/.cache/qet-mcp/qelectrotech-elements` |
 | `QET_MCP_TOKEN` | token obligatorio en modo HTTP (`Authorization: Bearer …`) | sin token |
+| `QET_COLUMNS_FROM_ZERO` | numerar columnas desde 0 (como QElectroTech 0.9 y los planos PAT); `0` para desde 1 | `1` |
 
 ## Uso con Claude Code (local o en la nube)
 
@@ -88,6 +93,25 @@ claude mcp add --transport http qelectrotech https://<host>/mcp --header "Author
 > Los conectores personalizados de claude.ai piden OAuth; este servidor usa un token Bearer simple,
 > pensado para Claude Code, la API o clientes propios.
 
+## Planos al estilo PAT
+
+El servidor se ajustó con planos reales de PAT (proyectos PAT-CP, PAT-1045, PAT-1125, PAT-1246 y PAT-1262):
+
+- **Plantilla**: `save_template` sobre un plano PAT guarda su cajetín (con logos), la rejilla 21×10 de 61×80 px
+  y los folios fijos (PORTADA, ÍNDICE, DATOS TÉCNICOS DEL EQUIPO). `create_project(template=...)` arranca un
+  plano nuevo desde ahí y `set_titleblock_text` cambia el n.º de plano, revisión, nombres o fechas.
+- **Orden de folios** habitual: acometida, alimentadores, controlador/PLC, alimentación 24 VDC, módulos de E/S,
+  relés de seguridad, borneras de paso, junction box, sensores, actuadores, torreta, variadores, barreras.
+- **Etiquetas**: SP-01, RP-01, TM-01, PS-01, RS-01, VDF-01, SW-01, F-01, X-001, PTFIX-001; dispositivos de
+  terreno por zona (CN01S1-11, PL01S1-01, CNV12-EV-03).
+- **Hilos**: R/S/T/N-000.., TP000, F-100 (0 VDC) y F-101.. (24 VDC), A-001.. (señales), STO-.., L1-VDF1,
+  C-<equipo> para cables. `next_wire_number` da el siguiente libre.
+- **Renvíos** enlazados entre folios con la etiqueta `folio-celda` del otro extremo (`5-A1`), como en sus planos.
+- Lee y escribe los dos formatos de conexión que usa QElectroTech (por UUID y por id numérico) y respeta los
+  símbolos propios ya incrustados en los proyectos.
+
+Las plantillas se guardan en `$QET_WORKSPACE/plantillas/`, fuera del repositorio.
+
 ## Ejemplo
 
 `examples/arranque_directo.py` crea un arranque directo de motor (folio de potencia con red, guardamotor,
@@ -103,15 +127,14 @@ folio 1 y mando en el 2, cables de 2,5 mm² negros, y dame la lista de cableado.
 ## Notas y límites
 
 - Coordenadas en píxeles (x a la derecha, y hacia abajo), ajustadas a la rejilla de 10 px. Las celdas
-  (`B3` = fila B, columna 3) siguen la numeración actual de QElectroTech, con columnas desde 1
-  (QElectroTech 0.9 las mostraba desde 0).
+  (`B3` = fila B, columna 3) numeran las columnas desde 0, como QElectroTech 0.9 y los planos PAT
+  (`QET_COLUMNS_FROM_ZERO=0` para empezar en 1, como las versiones recientes).
 - El archivo se marca como versión 0.90: lo abren sin avisos QElectroTech 0.9 y las versiones
   posteriores. Comprobado abriendo los proyectos generados en QElectroTech 0.9.
 - Los conductores se guardan sin recorrido; QElectroTech lo calcula al abrir. La vista previa SVG
   usa un trazado ortogonal aproximado.
-- Un conductor une dos bornes del mismo folio. Para continuar entre folios, usa los símbolos de
-  renvoi de folio (`100_folio_referencing`); el enlace entre ellos y las referencias cruzadas
-  maestro/esclavo (bobina ↔ contactos) se hacen todavía en QElectroTech.
+- Un conductor une dos bornes del mismo folio; para seguir en otro folio usa `add_folio_report`.
+- La vista previa SVG usa el recorrido guardado de los conductores cuando existe; si no, uno ortogonal aproximado.
 
 ## Pruebas
 

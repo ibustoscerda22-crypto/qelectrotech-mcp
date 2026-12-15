@@ -35,6 +35,23 @@ Flujo típico:
 5. render_folio para revisar una vista previa SVG; validate_project, export_bom y export_wire_list para informes.
 El .qet resultante se abre directamente en QElectroTech, que traza el recorrido final de los conductores.
 Coordenadas: x hacia la derecha, y hacia abajo, en píxeles; la rejilla de QElectroTech es de 10 px.
+Celdas: fila en letra (A-J) y columna en número desde 0, como en los planos PAT (QET_COLUMNS_FROM_ZERO=0 para desde 1).
+
+Planos en estilo PAT (aprendido de sus planos de referencia):
+- Parte de una plantilla (list_templates / save_template) para heredar cajetín con logos, rejilla 21x10 y los folios
+  PORTADA, ÍNDICE y DATOS TÉCNICOS DEL EQUIPO. Luego, en orden: ACOMETIDA ELÉCTRICA, ALIMENTADORES, controlador/PLC,
+  ALIMENTACIÓN 24 VDC, módulos de E/S, RELÉS DE SEGURIDAD, BORNERAS DE PASO, distribuidores/JUNCTION BOX,
+  SENSORES, ACTUADORES, TORRETA SEÑALIZADORA, variadores, barreras de seguridad. Cada folio lleva un título centrado.
+- Etiquetas: SP-01 seccionador principal, RP-01 repartidor, TM-01 termomagnético, PS-01 fuente, RS-01 relé de
+  seguridad, VDF-01 variador, SW-01 switch, F-01 fusible, X-001 borneras, PTFIX-001 distribuidores; sensores y
+  actuadores por zona (CN01S1-11, PL01S1-01, CL01PS-01, CNV12-EV-03), conectores CN-M12-02.
+- Hilos: R-/S-/T-/N- fases (R-000 llegada, R-001...), TP000 tierra, F-100 0 VDC y F-101.. 24 VDC por ramal,
+  A-001.. señales de E/S, STO-.. paro seguro, L1-VDF1 / PE-VDF1 salidas a motor, C-<equipo> cables de terreno
+  (C-CN00S1-00), SW-01-2/PLC-01 puertos Ethernet. Variante en planos antiguos: control numerado 001, 002... y
+  TP-000. Usa next_wire_number.
+- Los cables que siguen en otro folio terminan en renvíos enlazados (add_folio_report), que muestran 'folio-celda'
+  del otro extremo (p. ej. 5-B2); bajo cada renvío se anota a qué va (comment).
+Usa analyze_project sobre un plano de referencia para ver sus convenciones exactas.
 """
 
 mcp = MCPServer(name="qelectrotech", title="QElectroTech", instructions=INSTRUCTIONS, version="0.1.0")
@@ -120,20 +137,104 @@ def list_projects() -> list[dict]:
 
 
 @mcp.tool(title="Crear proyecto")
-def create_project(name: str, title: str = "", author: str = "", folios: int = 1, cols: int = 17, rows: int = 8,
-                   colsize: int = 60, rowsize: int = 80, overwrite: bool = False) -> dict:
-    """Crea un proyecto .qet nuevo con N folios vacíos.
+def create_project(name: str, title: str = "", author: str = "", folios: int = 1, template: str = "",
+                   folio_titles: list[str] | None = None, cols: int = 21, rows: int = 10, colsize: int = 61,
+                   rowsize: int = 80, overwrite: bool = False) -> dict:
+    """Crea un proyecto .qet nuevo.
 
-    cols/rows/colsize/rowsize definen la rejilla del marco (por defecto la de QElectroTech: 17x8, 60x80 px).
+    template: nombre de una plantilla (list_templates). Copia su cajetín con logos, rejilla, símbolos propios y
+    sus folios fijos (portada, índice, datos técnicos...); los folios nuevos se añaden detrás con el mismo cajetín.
+    folio_titles: títulos de los folios nuevos (si se da, sustituye a 'folios').
+    Sin plantilla, la rejilla por defecto es la de los planos PAT: 21 columnas de 61 px y 10 filas (A-J) de 80 px.
     """
     path = project_path(name)
     if path.exists() and not overwrite:
         raise QetError(f"{path.name} ya existe (usa overwrite=true para reemplazarlo)")
-    prj = QetProject.new(path, title or path.stem, author, cols, rows, colsize, rowsize)
-    for i in range(max(0, folios)):
-        prj.add_folio(title=f"Folio {i + 1}" if folios > 1 else (title or path.stem))
+    if template:
+        prj = QetProject.load(template_path(template))
+        prj.path = path
+        prj.renew_uuids()
+        if title:
+            prj.root.set("title", title)
+    else:
+        prj = QetProject.new(path, title or path.stem, author, cols, rows, colsize, rowsize)
+    if folio_titles:
+        titles = folio_titles
+    elif template:
+        titles = []
+    elif folios == 1:
+        titles = [title or path.stem]
+    else:
+        titles = [f"Folio {i + 1}" for i in range(max(0, folios))]
+    for ft in titles:
+        prj.add_folio(title=ft, author=author or None)
     prj.save()
-    return {"file": path.name, "folios": len(prj.folios)}
+    return {"file": path.name, "folios": [{"n": i, "title": d.get("title", "")} for i, d in enumerate(prj.folios, 1)]}
+
+
+# ==================================================================== plantillas
+def templates_dir() -> Path:
+    d = workspace() / "plantillas"
+    d.mkdir(exist_ok=True)
+    return d
+
+
+def template_path(name: str) -> Path:
+    n = name.strip()
+    if not n.endswith(".qet"):
+        n += ".qet"
+    p = (templates_dir() / n).resolve()
+    if not str(p).startswith(str(templates_dir()) + os.sep):
+        raise QetError("Nombre de plantilla no válido")
+    if not p.is_file():
+        raise QetError(f"No existe la plantilla '{name}'. Usa list_templates o save_template.")
+    return p
+
+
+@mcp.tool(title="Guardar plantilla")
+def save_template(name: str, template: str, keep_folios: list[int] | None = None, overwrite: bool = False) -> dict:
+    """Guarda un proyecto como plantilla reutilizable (cajetín con logos, rejilla, conductor por defecto y
+    símbolos propios incrustados). keep_folios: folios fijos que se copian a cada proyecto nuevo, p. ej. [1, 2, 3]
+    para portada, índice y datos técnicos. El resto de folios no se guarda."""
+    prj = open_project(name)
+    dest = templates_dir() / (template.strip().removesuffix(".qet") + ".qet")
+    if dest.exists() and not overwrite:
+        raise QetError(f"La plantilla {dest.stem} ya existe (usa overwrite=true)")
+    prj.keep_folios(keep_folios or [])
+    prj.path = dest
+    prj.save()
+    return {"template": dest.stem, "folios": [d.get("title", "") for d in prj.folios],
+            "titleblocks": [t.get("name") for t in prj.root.iterfind("titleblocktemplates/titleblocktemplate")],
+            "symbols": len(prj.embedded_symbols())}
+
+
+@mcp.tool(title="Listar plantillas")
+def list_templates() -> list[dict]:
+    """Lista las plantillas guardadas con save_template."""
+    out = []
+    for p in sorted(templates_dir().glob("*.qet")):
+        prj = QetProject.load(p)
+        out.append({"template": p.stem, "title": prj.root.get("title", ""),
+                    "folios": [d.get("title", "") for d in prj.folios]})
+    return out
+
+
+@mcp.tool(title="Textos del cajetín")
+def get_titleblock(name: str) -> list[dict]:
+    """Muestra los textos fijos de los cajetines del proyecto (n.º de plano, revisión, nombres, fechas...)."""
+    return open_project(name).titleblock_texts()
+
+
+@mcp.tool(title="Editar cajetín")
+def set_titleblock_text(name: str, old: str, new: str, template: str = "") -> dict:
+    """Reemplaza un texto fijo del cajetín, p. ej. el n.º de plano 'PAT-CP-PLN-003' por 'PAT-1300-PLN-001',
+    una fecha o unas iniciales. template: limita el cambio a un cajetín concreto (get_titleblock lo muestra)."""
+    prj = open_project(name)
+    n = prj.replace_titleblock_text(old, new, template)
+    if not n:
+        raise QetError(f"No se encontró '{old}' en los cajetines (usa get_titleblock)")
+    prj.save()
+    return {"replaced": n}
 
 
 @mcp.tool(title="Resumen del proyecto")
@@ -274,8 +375,71 @@ def get_terminals(name: str, element: str, folio: str = "") -> dict:
         "element": prj.element_label(el) or el.get("uuid"),
         "name": prj.element_name(el),
         "terminals": [{k: t[k] for k in ("index", "name", "scene_x", "scene_y", "scene_orientation")}
-                      | {"connected": (el.get("uuid"), t["uuid"]) in connected} for t in prj.terminals(el)],
+                      | {"connected": (el.get("uuid"), t["index"]) in connected} for t in prj.terminals(el)],
     }
+
+
+@mcp.tool(title="Símbolos del proyecto")
+def list_project_symbols(name: str, query: str = "") -> list[dict]:
+    """Lista los símbolos ya incrustados en el proyecto, incluidos los propios (no están en la biblioteca oficial).
+    Su campo 'symbol' (embed://...) sirve directamente en add_element."""
+    out = open_project(name).embedded_symbols()
+    q = query.lower()
+    return [s for s in out if q in (s["symbol"] + " " + s["name"]).lower()] if q else out
+
+
+@mcp.tool(title="Renvío entre folios")
+def add_folio_report(name: str, from_folio: str, from_cell: str, to_folio: str, to_cell: str,
+                     direction: Literal["right", "left", "down", "up"] = "right", comment: str = "") -> dict:
+    """Crea un par de renvíos enlazados para continuar un cable en otro folio (flecha de salida en from_folio y de
+    llegada en to_folio), como en los planos PAT. Cada flecha muestra la posición de la otra (p. ej. '5-B2').
+    direction: hacia dónde apunta la flecha de salida. Devuelve los uuid para conectarlos con connect."""
+    prj = open_project(name)
+    d1, d2 = prj.folio(from_folio), prj.folio(to_folio)
+    rot = {"right": 0, "down": 1, "left": 2, "up": 3}[direction]
+    going = prj.add_element(library, d1, "10_electric/10_allpole/100_folio_referencing/02going_arrow.elmt",
+                            *prj.cell_to_xy(d1, from_cell), "", rot, {"comment": comment})
+    coming = prj.add_element(library, d2, "10_electric/10_allpole/100_folio_referencing/01coming_arrow.elmt",
+                             *prj.cell_to_xy(d2, to_cell), "", rot, {"comment": comment})
+    prj.link_elements(going, coming)
+    prj.refresh_report_texts()
+    prj.save()
+    return {"going": {"uuid": going.get("uuid"), "folio": prj.folio_number(d1), "shows": prj.report_label(d2, coming)},
+            "coming": {"uuid": coming.get("uuid"), "folio": prj.folio_number(d2), "shows": prj.report_label(d1, going)},
+            "nota": "Conecta el cable a cada flecha con connect usando su uuid y el borne '#0'."}
+
+
+@mcp.tool(title="Enlazar elementos")
+def link_elements(name: str, element_a: str, element_b: str, folio_a: str = "", folio_b: str = "") -> dict:
+    """Enlaza dos elementos ya colocados: renvíos de folio existentes, o bobina (maestro) con sus contactos
+    (esclavos) para las referencias cruzadas. element_*: etiqueta o uuid."""
+    prj = open_project(name)
+    _, a = prj.find_element(element_a, prj.folio(folio_a) if folio_a else None)
+    _, b = prj.find_element(element_b, prj.folio(folio_b) if folio_b else None)
+    prj.link_elements(a, b)
+    prj.refresh_report_texts()
+    prj.save()
+    return {"linked": [a.get("uuid"), b.get("uuid")]}
+
+
+@mcp.tool(title="Siguiente número de hilo")
+def next_wire_number(name: str, prefix: str, count: int = 1) -> dict:
+    """Siguiente número de hilo libre para un prefijo, siguiendo la numeración del proyecto.
+    Convención PAT: R-/S-/T-/N- fases, TP tierra, F- alimentación DC (F-100 = 0 VDC), A- señales,
+    STO- paro seguro de variadores. Ej.: prefix='A-' -> 'A-034'."""
+    prj = open_project(name)
+    first = prj.next_wire_number(prefix)
+    m = re.match(re.escape(prefix) + r"(\d+)$", first)
+    n, w = int(m.group(1)), len(m.group(1))
+    return {"numbers": [f"{prefix}{n + i:0{w}d}" for i in range(max(1, count))]}
+
+
+@mcp.tool(title="Analizar estilo")
+def analyze_project(name: str, lang: str = "es") -> dict:
+    """Analiza un proyecto existente para aprender su estilo: rejilla, cajetín, folios, prefijos de etiquetas
+    (TM-, PS-, RS-...) y de números de hilo (A-, F-, R-...) con ejemplos, símbolos más usados y renvíos.
+    Úsalo con los planos de referencia antes de dibujar uno nuevo en el mismo estilo."""
+    return open_project(name).analyze(lang)
 
 
 # ================================================================== conductores
@@ -387,10 +551,11 @@ def render_folio(name: str, folio: str = "", save: bool = True) -> dict:
 
 @mcp.tool(title="Validar proyecto")
 def validate_project(name: str) -> dict:
-    """Comprueba el proyecto: conductores rotos, etiquetas repetidas, símbolos sin definición o sin conexiones."""
+    """Comprueba el proyecto. errors: conductores con extremos rotos, etiquetas repetidas en un folio, símbolos sin
+    definición. warnings (por folio): renvíos sin enlazar y símbolos sin ningún conductor."""
     prj = open_project(name)
-    issues = prj.validate()
-    return {"ok": not issues, "issues": issues}
+    res = prj.validate()
+    return {"ok": not res["errors"], **res}
 
 
 @mcp.tool(title="Lista de materiales")

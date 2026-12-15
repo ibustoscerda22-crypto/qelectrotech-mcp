@@ -70,7 +70,7 @@ def test_motor_starter(ws: Path):
     etree.fromstring(svg["svg"].encode())  # SVG bien formado
     assert (ws / svg["file"]).is_file()
 
-    issues = s.validate_project("arranque")["issues"]
+    issues = s.validate_project("arranque")["warnings"]
     assert any("M1" in i for i in issues)  # motor aún sin conectar
 
     s.update_element("arranque", "S2", folio="Mando", label="S3")
@@ -103,3 +103,34 @@ def test_errors_reach_client(ws: Path):
     with pytest.raises(Exception) as exc:
         anyio.run(call)
     assert "Bornes disponibles" in str(exc.value)
+
+
+def test_reports_numbering_templates(ws: Path):
+    s.create_project("base", title="Base", folios=0)
+    s.add_folio("base", title="PORTADA")
+    s.add_folio("base", title="ACOMETIDA ELÉCTRICA.")
+    s.add_folio("base", title="ALIMENTADORES")
+    s.add_element("base", Q3P, label="TM-01", folio="2", cell="D7")
+    rep = s.add_folio_report("base", "2", "F14", "3", "A1")
+    assert rep["going"]["shows"] == "3-A1" and rep["coming"]["shows"] == "2-F14"
+    s.connect("base", "TM-01", "2", rep["going"]["uuid"], "#0", folio="2", num="R-001")
+    s.connect("base", "TM-01", "4", "TM-01", "6", folio="2", num="R-009")
+    assert s.next_wire_number("base", "R-", 2)["numbers"] == ["R-010", "R-011"]
+    assert s.next_wire_number("base", "A-")["numbers"] == ["A-001"]
+
+    # el texto visible del renvío muestra folio-celda del otro extremo
+    root = etree.parse(str(ws / "base.qet")).getroot()
+    texts = {t.text for t in root.iter("text") if t.text}
+    assert {"3-A1", "2-F14"} <= texts
+    assert len(list(root.iter("link_uuid"))) == 2
+
+    a = s.analyze_project("base")
+    assert a["folio_reports"] == {"total": 2, "linked": 2}
+    assert a["wire_number_prefixes"][0]["prefix"] == "R-"
+
+    s.save_template("base", "mi-plantilla", keep_folios=[1])
+    assert s.list_templates()[0]["folios"] == ["PORTADA"]
+    out = s.create_project("nuevo", title="Nuevo", template="mi-plantilla", folio_titles=["SENSORES"])
+    assert [f["title"] for f in out["folios"]] == ["PORTADA", "SENSORES"]
+    assert s.get_project("nuevo")["title"] == "Nuevo"
+    assert s.validate_project("base")["ok"]
