@@ -21,6 +21,9 @@ from typing import Literal
 
 from mcp.server.mcpserver import MCPServer
 
+import json
+
+from . import normativa, tableros
 from .library import ElementLibrary, parse_terminals, pick_name, read_names
 from .project import QetError, QetProject, rows_to_csv
 from .render import render_folio_svg
@@ -52,6 +55,16 @@ Planos en estilo PAT (aprendido de sus planos de referencia):
 - Los cables que siguen en otro folio terminan en renvíos enlazados (add_folio_report), que muestran 'folio-celda'
   del otro extremo (p. ej. 5-B2); bajo cada renvío se anota a qué va (comment).
 Usa analyze_project sobre un plano de referencia para ver sus convenciones exactas.
+
+Normativa eléctrica chilena (SEC: pliegos RIC N°01-N°13, NCh Elec. 4/2003):
+- cuadro_de_carga dimensiona cada circuito (corriente, termomagnético, diferencial, guardamotor, sección por
+  capacidad RIC N°04 tabla 4.4 con factores fn/ft, conductor de protección RIC N°06, caída de tensión ≤ 3 % en el
+  alimentador y ≤ 5 % total) y dibuja la tabla en un folio; con unifilar/multifilar genera también el unilineal y
+  el multilineal del tablero. generar_unifilar y generar_multifilar los rehacen desde el último cuadro guardado.
+- consultar_normativa resume las reglas (colores, secciones, caída de tensión, protecciones, motores, tableros,
+  demanda) con su fuente; dimensionar_conductor resuelve un caso puntual.
+- Colores RIC N°04: L1 azul, L2 negro, L3 rojo, neutro blanco, PE verde/amarillo. Los resultados son ayuda de
+  diseño: el proyectista revisa y firma.
 """
 
 mcp = MCPServer(name="qelectrotech", title="QElectroTech", instructions=INSTRUCTIONS, version="0.1.0")
@@ -608,6 +621,137 @@ def export_wire_list(name: str, save_csv: bool = True) -> dict:
         p.write_text(rows_to_csv(rows), "utf-8-sig")
         out["file"] = str(p.relative_to(workspace()))
     return out
+
+
+# ============================================================ normativa chilena y tableros
+def _cuadro_path(name: str, tablero: str) -> Path:
+    if not re.fullmatch(r"[\w\-. ]{1,60}", tablero):
+        raise QetError("Nombre de tablero no válido")
+    return project_path(name).with_name(f"{project_path(name).stem}_cuadro_{tablero}.json")
+
+
+def _cargar_cuadro(name: str, tablero: str) -> dict:
+    p = _cuadro_path(name, tablero)
+    if not p.is_file():
+        raise QetError(f"No hay cuadro de carga guardado para el tablero {tablero}. Usa cuadro_de_carga primero.")
+    return json.loads(p.read_text("utf-8"))
+
+
+@mcp.tool(title="Cuadro de carga")
+def cuadro_de_carga(name: str, circuitos: list[dict], tablero: str = "TD-01", descripcion: str = "",
+                    tension_v: float = 380, alimentador: dict | None = None, metodo: str = "B1",
+                    temp_servicio: Literal[70, 90] = 90, temp_ambiente: float = 30, factor_demanda: float = 1.0,
+                    serie: Literal["mm2", "awg"] = "mm2", dibujar: bool = True, unifilar: bool = False,
+                    multifilar: bool = False) -> dict:
+    """Calcula el cuadro de carga de un tablero según la normativa chilena y lo dibuja en el proyecto.
+
+    circuitos: lista de {descripcion, tipo, ...}. tipo: alumbrado | enchufes | mixto | fuerza | motor | vdf | reserva.
+      Potencia: potencia_w (eléctrica por unidad) y cantidad, o potencia_kw / potencia_hp (en motores y vdf es la
+      potencia en el eje; se divide por rendimiento, 0,9 por defecto), o corriente_a (dato de placa).
+      Opcionales: circuito ('C1'), fases (1 o 3; motores 3), fase (R/S/T; si falta se equilibra solo), cos_phi,
+      largo_m (para caída de tensión), metodo, temp_servicio, temp_ambiente, conductores_en_ducto, neutro,
+      regimen y minutos (motores no permanentes, tabla 7.1), factor_servicio, diferencial_ma (30; 0 = sin),
+      proteccion_a, curva, seccion_mm2 (forzar y verificar), guardamotor (true).
+    alimentador: {largo_m, tipo ('subalimentador' o 'alimentador'), metodo, temp_servicio, temp_ambiente,
+      conductores_en_ducto, proteccion_a, seccion_mm2}.
+    metodo / temp_servicio / temp_ambiente: valores por defecto de los circuitos (RIC N°04 tabla 4.4: 70 °C A1, B1, E;
+      90 °C A1, A2, B1, B2, D1, D2, E, F).
+    dibujar: agrega un folio con la tabla; unifilar / multifilar: agrega también esos diagramas.
+    Guarda el cálculo (JSON) y un CSV junto al proyecto.
+    """
+    prj = open_project(name)
+    res = tableros.calcular_cuadro(
+        {"nombre": tablero, "descripcion": descripcion, "tension_v": tension_v, "alimentador": alimentador or {},
+         "metodo": metodo, "temp_servicio": temp_servicio, "temp_ambiente": temp_ambiente,
+         "factor_demanda": factor_demanda, "serie": serie}, circuitos)
+    jp = _cuadro_path(name, tablero)
+    jp.write_text(json.dumps(res, ensure_ascii=False, indent=1), "utf-8")
+    cp = jp.with_suffix(".csv")
+    cp.write_text(rows_to_csv(tableros.filas_csv(res)), "utf-8-sig")
+    folios: dict[str, list[int]] = {}
+    if dibujar:
+        folios["cuadro"] = tableros.dibujar_cuadro(prj, library, res)
+    if unifilar:
+        folios["unifilar"] = tableros.dibujar_unifilar(prj, library, res)
+    if multifilar:
+        folios["multifilar"] = tableros.dibujar_multifilar(prj, library, res)
+    if folios:
+        prj.refresh_report_texts()
+        prj.save()
+    resumen = [{k: f[k] for k in ("circuito", "descripcion", "fase", "potencia_w", "corriente_a", "conductor",
+                                  "caida_total_pct", "notas")}
+               | {"proteccion": f"{f['proteccion']['polos']} {f['proteccion']['in_a']} A {f['proteccion']['curva']}",
+                  "diferencial": (f"{f['diferencial']['polos']} {f['diferencial']['in_a'] or ''} A "
+                                  f"{f['diferencial']['ma']} mA") if f["diferencial"] else "-"}
+               for f in res["circuitos"]]
+    return {"tablero": res["tablero"], "circuitos": resumen, "alimentador": res["alimentador"],
+            "totales": res["totales"], "notas": res["notas"], "folios": folios,
+            "archivos": [str(jp.relative_to(workspace())), str(cp.relative_to(workspace()))]}
+
+
+@mcp.tool(title="Generar unilineal")
+def generar_unifilar(name: str, tablero: str = "TD-01", titulo: str = "") -> dict:
+    """Agrega al proyecto el diagrama unilineal del tablero a partir del último cuadro_de_carga guardado: llegada
+    del alimentador, protección general, barra y, por circuito, termomagnético, diferencial y salida con sus datos."""
+    prj = open_project(name)
+    folios = tableros.dibujar_unifilar(prj, library, _cargar_cuadro(name, tablero), titulo)
+    prj.refresh_report_texts()
+    prj.save()
+    return {"folios": folios}
+
+
+@mcp.tool(title="Generar multilineal")
+def generar_multifilar(name: str, tablero: str = "TD-01", titulo: str = "") -> dict:
+    """Agrega el diagrama multilineal del tablero desde el último cuadro_de_carga: barras L1 L2 L3 N PE con los
+    colores del RIC N°04, protección general, termomagnéticos y diferenciales por polo, guardamotor y motor en los
+    circuitos de motor. Si no caben, las barras siguen en otro folio con renvíos enlazados."""
+    prj = open_project(name)
+    folios = tableros.dibujar_multifilar(prj, library, _cargar_cuadro(name, tablero), titulo)
+    prj.refresh_report_texts()
+    prj.save()
+    return {"folios": folios}
+
+
+@mcp.tool(title="Consultar normativa")
+def consultar_normativa(tema: Literal["", "colores", "secciones", "caida_tension", "protecciones", "motores",
+                                      "tableros", "demanda", "capacidad"] = "",
+                        metodo: str = "B1", temp_servicio: Literal[70, 90] = 90) -> dict:
+    """Resumen de la normativa eléctrica chilena para BT con su fuente (pliegos RIC de la SEC y NCh Elec. 4/2003).
+    tema vacío: todos los temas. tema='capacidad': tabla 4.4 del RIC N°04 para el método y temperatura indicados."""
+    if tema == "capacidad":
+        filas = []
+        for s in sorted(set(normativa.SERIE_MM2) | set(normativa.SERIE_AWG)):
+            it = normativa.ampacidad(s, metodo, temp_servicio)
+            if it is not None:
+                filas.append({"seccion": normativa.nombre_seccion(s), "corriente_a": it})
+        return {"fuente": "RIC N°04 tabla 4.4", "metodo": metodo.upper(),
+                "descripcion": normativa.DESCRIPCION_METODOS.get(metodo.upper(), ""), "temp_servicio": temp_servicio,
+                "temp_ambiente_base": "20 °C (suelo)" if metodo.upper() in ("D1", "D2") else "30 °C",
+                "tabla": filas}
+    if tema:
+        return {tema: normativa.REGLAS[tema]}
+    return {"temas": normativa.REGLAS, "metodos_instalacion": normativa.DESCRIPCION_METODOS}
+
+
+@mcp.tool(title="Dimensionar conductor")
+def dimensionar_conductor(corriente_a: float, largo_m: float = 0, fases: Literal[1, 3] = 3, tension_v: float = 380,
+                          metodo: str = "B1", temp_servicio: Literal[70, 90] = 90, temp_ambiente: float = 30,
+                          conductores_en_ducto: int = 3, caida_max_pct: float = 3, seccion_minima: float = 1.5,
+                          motor: bool = False, serie: Literal["mm2", "awg"] = "mm2") -> dict:
+    """Sección mínima para una corriente según RIC N°04 (Ic = It·fn·ft) y la caída de tensión permitida.
+    motor=true aplica 1,25·In (RIC N°07 5.5.2). tension_v: entre fases (3F) o fase-neutro (1F)."""
+    i_dis = corriente_a * (1.25 if motor else 1)
+    prot = normativa.proteccion_normalizada(i_dis)
+    r = normativa.elegir_seccion(max(prot, i_dis), metodo=metodo.upper(), temp_servicio=temp_servicio,
+                                 temp_ambiente=temp_ambiente, conductores=conductores_en_ducto, minima=seccion_minima,
+                                 serie_=normativa.serie(serie), caida_max_pct=caida_max_pct, largo_m=largo_m,
+                                 i_carga=corriente_a, fases=fases, tension_ref=tension_v)
+    return {"corriente_diseno_a": round(i_dis, 2), "proteccion_a": prot, "seccion": normativa.nombre_seccion(r["seccion"]),
+            "seccion_pe": normativa.nombre_seccion(normativa.seccion_pe(r["seccion"], normativa.serie(serie))),
+            "capacidad_corregida_a": r["capacidad_a"], "caida_v": r["caida_v"], "caida_pct": r["caida_pct"],
+            "criterio": r["criterio"],
+            "factores": {"fn": normativa.factor_agrupamiento(conductores_en_ducto),
+                         "ft": normativa.factor_temperatura(temp_ambiente, temp_servicio, metodo.upper())}}
 
 
 # ============================================================ importar/exportar

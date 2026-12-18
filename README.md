@@ -19,7 +19,8 @@ Los `.qet` generados se abren directamente en QElectroTech, que traza el recorri
 | Renvíos y enlaces | `add_folio_report` (par de flechas enlazadas entre folios, muestran `folio-celda`), `link_elements` |
 | Estilo y numeración | `analyze_project` (aprende las convenciones de un plano), `next_wire_number` |
 | Plantillas | `save_template`, `list_templates`, `create_project(template=...)`, `get_titleblock`, `set_titleblock_text` |
-| Símbolos propios | `list_project_symbols` (símbolos incrustados en el proyecto, utilizables en `add_element`) |
+| Símbolos propios | `list_project_symbols` (símbolos incrustados en el proyecto, utilizables en `add_element`), `import_symbol` (copia un símbolo propio desde otro plano o plantilla) |
+| Normativa chilena y tableros | `cuadro_de_carga` (cálculo + tabla en un folio), `generar_unifilar`, `generar_multifilar`, `consultar_normativa`, `dimensionar_conductor` |
 | Intercambio | `download_project`, `upload_project` |
 
 La búsqueda entiende español, inglés y francés, y términos habituales como *guardamotor*,
@@ -111,6 +112,29 @@ El servidor se ajustó con planos reales de PAT (proyectos PAT-CP, PAT-1045, PAT
   símbolos propios ya incrustados en los proyectos.
 
 Las plantillas se guardan en `$QET_WORKSPACE/plantillas/`, fuera del repositorio.
+
+## Tableros según la normativa chilena
+
+`cuadro_de_carga` recibe los circuitos de un tablero (alumbrado, enchufes, fuerza, motores, variadores, reservas)
+y calcula para cada uno:
+
+- corriente (1F a 220 V, 3F a 380 V), corriente de diseño (motores 1,25·In o factor de la tabla 7.1 del RIC N°07);
+- termomagnético normalizado (curva D en motores), diferencial de 30 mA (tipo B en variadores) y guardamotor;
+- sección por capacidad de corriente (RIC N°04 tabla 4.4, métodos A1-F, 70/90 °C, con factores de agrupamiento
+  y temperatura), sección mínima por tipo de circuito y conductor de protección (RIC N°06 anexo 6.7);
+- caída de tensión: alimentador ≤ 3 % y total ≤ 5 % (NCh Elec. 4/2003 7.1.1.3);
+- reparto de monofásicos entre R, S y T, corriente del alimentador (con 25 % del motor mayor) y avisos
+  (asimetría desde 5 HP, motor sin diferencial, desequilibrio, reserva del 25 % del RIC N°02).
+
+Dibuja la tabla en un folio y, con `unifilar=true` / `multifilar=true`, el unilineal (barra, protecciones y
+salidas con sus datos) y el multilineal (barras L1 L2 L3 N PE con los colores del RIC N°04: azul, negro, rojo,
+blanco, verde/amarillo; termomagnéticos y diferenciales por polo; guardamotor y motor). Si no caben en un folio,
+las barras siguen en el siguiente con renvíos enlazados. Guarda el cálculo en JSON y CSV junto al proyecto.
+
+`consultar_normativa` resume las reglas usadas con su fuente (colores, secciones, caída de tensión, protecciones,
+motores, tableros, demanda y la tabla de capacidad por método). Los cálculos son una ayuda de diseño: el
+proyectista revisa y firma. Los pliegos RIC N°03 (alimentadores y demanda) y N°18 (presentación de proyectos)
+no se incorporaron todavía.
 
 ## Ejemplo
 

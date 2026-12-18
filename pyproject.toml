@@ -24,3 +24,6 @@ qet-mcp = "qet_mcp.server:main"
 
 [tool.setuptools]
 packages = ["qet_mcp"]
+
+[tool.setuptools.package-data]
+qet_mcp = ["simbolos/*.elmt"]

@@ -173,6 +173,17 @@ def render_folio_svg(project: QetProject, diagram: etree._Element, lang: str = "
         parts.append(f'<text x="{x + 4}" y="{H + 12}" font-size="7" fill="#555">{escape(k)}</text>')
         parts.append(f'<text x="{x + 4}" y="{H + 32}" font-size="10">{escape(v)}</text>')
 
+    # Formas de dibujo (líneas y rectángulos de tablas, recuadros)
+    for sh in diagram.iterfind("shapes/shape"):
+        pen = sh.find("pen")
+        w = _f(pen, "widthF", 1) if pen is not None else 1
+        x1, y1, x2, y2 = (_f(sh, k) for k in ("x1", "y1", "x2", "y2"))
+        if sh.get("type") == "Rectangle":
+            parts.append(f'<rect x="{min(x1, x2)}" y="{min(y1, y2)}" width="{abs(x2 - x1)}" height="{abs(y2 - y1)}" '
+                         f'fill="none" stroke="#000" stroke-width="{max(w, 0.3)}"/>')
+        elif sh.get("type") == "Line":
+            parts.append(f'<line x1="{x1}" y1="{y1}" x2="{x2}" y2="{y2}" stroke="#000" stroke-width="{max(w, 0.3)}"/>')
+
     # Conductores (debajo de los símbolos)
     idx = project._end_index(diagram)
     for c in diagram.iterfind("conductors/conductor"):
@@ -190,9 +201,12 @@ def render_folio_svg(project: QetProject, diagram: etree._Element, lang: str = "
                 pts.append((b["x"], b["y"]))
         else:
             pts = _route((a["x"], a["y"]), a["orientation"], (b["x"], b["y"]), b["orientation"])
-        col = WIRE_COLORS.get((c.get("conductor_color") or "").upper().replace("-", "").replace("/", ""), "#000")
-        parts.append(f'<polyline points="{" ".join(f"{x:.1f},{y:.1f}" for x, y in pts)}" fill="none" '
-                     f'stroke="{col}" stroke-width="1"/>')
+        col = c.get("color") or WIRE_COLORS.get((c.get("conductor_color") or "").upper().replace("-", "").replace("/", ""), "#000")
+        poly = " ".join(f"{x:.1f},{y:.1f}" for x, y in pts)
+        parts.append(f'<polyline points="{poly}" fill="none" stroke="{col}" stroke-width="1"/>')
+        if c.get("bicolor") == "true":
+            parts.append(f'<polyline points="{poly}" fill="none" stroke="{c.get("color2", "#ff0")}" '
+                         f'stroke-width="1" stroke-dasharray="4 4"/>')
         label = c.get("num", "")
         if label and label != "_":
             (x0, y0), (x1, y1) = max(zip(pts, pts[1:]), key=lambda s: abs(s[0][0] - s[1][0]) + abs(s[0][1] - s[1][1]))
@@ -272,7 +286,10 @@ def render_folio_svg(project: QetProject, diagram: etree._Element, lang: str = "
         size = _font_size(inp, 9)
         ix, iy, rot = _f(inp, "x"), _f(inp, "y"), _f(inp, "rotation")
         tr = f' transform="rotate({rot} {ix} {iy})"' if rot else ""
+        font = (inp.get("font") or "").split(",")
+        bold = ' font-weight="bold"' if len(font) > 4 and font[4].isdigit() and int(font[4]) > 50 else ""
         for k, line in enumerate(lines):
-            parts.append(f'<text x="{ix}" y="{iy + size + k * size * 1.25}" font-size="{size}"{tr}>{escape(line)}</text>')
+            parts.append(f'<text x="{ix}" y="{iy + size + k * size * 1.25}" font-size="{size}"{bold}{tr}>'
+                         f'{escape(line)}</text>')
     parts.append("</svg>")
     return "\n".join(parts)

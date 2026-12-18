@@ -1,0 +1,18 @@
+<definition version="0.90" type="element" link_type="simple" width="20" height="30" hotspot_x="10" hotspot_y="10">
+    <uuid uuid="{42da3232-702e-4788-9a93-4a58cef2e206}"/>
+    <names>
+        <name lang="es">Salida de circuito</name>
+        <name lang="en">Circuit outgoing</name>
+    </names>
+    <elementInformations/>
+    <informations>Símbolo generado por qelectrotech-mcp</informations>
+    <description>
+        <line x1="0" y1="-10" x2="0" y2="8" end1="none" end2="none" length1="1.5" length2="1.5" style="line-style:normal;line-weight:normal;filling:none;color:black" antialias="false"/>
+        <polygon x1="-4" y1="8" x2="4" y2="8" x3="0" y3="16" closed="true" style="line-style:normal;line-weight:normal;filling:black;color:black" antialias="true"/>
+        <dynamic_text x="5" y="0" z="3" text_width="-1" Halignment="AlignLeft" Valignment="AlignTop" frame="false" rotation="0" keep_visual_rotation="false" text_from="ElementInfo" uuid="{619a1753-81cb-4cdd-8bb5-d771209b1dae}" font="Arial,7,-1,5,50,0,0,0,0,0,Normal">
+            <text></text>
+            <info_name>label</info_name>
+        </dynamic_text>
+        <terminal uuid="{a4fb26a6-6ad0-40f8-80a2-102872674c0b}" name="" x="0" y="-10" orientation="n" type="Generic"/>
+    </description>
+</definition>

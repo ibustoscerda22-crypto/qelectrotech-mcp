@@ -10,6 +10,7 @@ QElectroTech traza su recorrido al abrir el proyecto.
 from __future__ import annotations
 
 import copy
+import math
 import os
 import csv
 import io
@@ -25,6 +26,8 @@ from .library import ORIENTATION_TO_INT, ElementLibrary, parse_terminals, pick_n
 
 QET_VERSION = "0.90"  # versiones antiguas comparan como número: "0.100" se leería como 0.1
 TERMINAL_SIZE = 4  # Terminal::terminalSize en QElectroTech
+MCP_PREFIX = "mcp/"  # símbolos propios del MCP
+SYMBOLS_DIR = Path(__file__).parent / "simbolos"
 HEADER = 20  # alto/ancho de las cabeceras de filas y columnas del marco
 
 
@@ -284,8 +287,10 @@ class QetProject:
 
     def xy_to_cell(self, diagram: etree._Element, x: float, y: float) -> str:
         g = self.grid(diagram)
-        c = int((x - HEADER) // g["colsize"])
-        r = int((y - HEADER) // g["rowsize"])
+        # Como BorderTitleBlock::convertPosition: ceil(), así un punto sobre una línea de la rejilla
+        # pertenece a la celda anterior.
+        c = max(math.ceil((x - HEADER) / g["colsize"]) - 1, 0) if x >= HEADER else -1
+        r = max(math.ceil((y - HEADER) / g["rowsize"]) - 1, 0) if y >= HEADER else -1
         if c < 0 or r < 0 or c >= g["cols"] or r >= g["rows"]:
             return "fuera"
         return f"{row_letter(r)}{c + first_column()}"
@@ -387,6 +392,8 @@ class QetProject:
         if self.embedded_definition("embed://import/" + rel_path.strip("/")) is not None:
             url = "embed://import/" + rel_path.strip("/")
             return url, self.embedded_definition(url)
+        if rel_path.startswith(MCP_PREFIX):
+            return self.embed_mcp_symbol(rel_path)
         rel_path = library.rel(library.resolve(rel_path))
         type_url = "embed://import/" + rel_path
         existing = self.embedded_definition(type_url)
@@ -413,6 +420,56 @@ class QetProject:
         holder = _sub(node, "element", {"name": parts[-1]})
         holder.append(definition)
         return type_url, definition
+
+    def embed_mcp_symbol(self, rel_path: str) -> tuple[str, etree._Element]:
+        """Símbolos propios del MCP (qet_mcp/simbolos), p. ej. 'mcp/salida_circuito.elmt'."""
+        name = rel_path[len(MCP_PREFIX):]
+        path = SYMBOLS_DIR / name
+        if "/" in name or not path.is_file():
+            disponibles = ", ".join(MCP_PREFIX + p.name for p in sorted(SYMBOLS_DIR.glob("*.elmt")))
+            raise QetError(f"No existe el símbolo {rel_path}. Disponibles: {disponibles}")
+        type_url = "embed://import/" + rel_path
+        existing = self.embedded_definition(type_url)
+        if existing is not None:
+            return type_url, existing
+        definition = etree.parse(str(path), etree.XMLParser(remove_blank_text=True)).getroot()
+        self.ensure_terminal_uuids(definition, rel_path)
+        node = self._collection_root()
+        cat = next((c for c in node.findall("category") if c.get("name") == "mcp"), None)
+        if cat is None:
+            cat = _sub(node, "category", {"name": "mcp"})
+            names = _sub(cat, "names")
+            _sub(names, "name", {"lang": "es"}, "Símbolos qelectrotech-mcp")
+            _sub(names, "name", {"lang": "en"}, "qelectrotech-mcp symbols")
+        holder = _sub(cat, "element", {"name": name})
+        holder.append(definition)
+        return type_url, definition
+
+    # ============================================================== dibujo libre
+    def add_text(self, diagram: etree._Element, x: float, y: float, text: str, size: float = 8,
+                 bold: bool = False, rotation: float = 0) -> etree._Element:
+        """Texto suelto del folio (QElectroTech lo guarda como <input>). (x, y) es la esquina superior izquierda."""
+        inputs = diagram.find("inputs")
+        if inputs is None:
+            inputs = _sub(diagram, "inputs")
+        weight = 75 if bold else 50
+        return _sub(inputs, "input", {"x": _num(x), "y": _num(y), "rotation": _num(rotation), "text": text,
+                                      "font": f"Arial,{_num(size)},-1,5,{weight},0,0,0,0,0,Normal"})
+
+    def add_line(self, diagram: etree._Element, x1: float, y1: float, x2: float, y2: float,
+                 width: float = 1, kind: str = "Line") -> etree._Element:
+        """Línea o rectángulo (kind='Rectangle') de dibujo, sin significado eléctrico."""
+        shapes = diagram.find("shapes")
+        if shapes is None:
+            shapes = _sub(diagram, "shapes")
+        attrs = {"x1": _num(x1), "y1": _num(y1), "x2": _num(x2), "y2": _num(y2), "type": kind,
+                 "z": "0", "is_movable": "1", "closed": "0"}
+        if kind == "Rectangle":
+            attrs.update({"rx": "0", "ry": "0"})
+        sh = _sub(shapes, "shape", attrs)
+        _sub(sh, "pen", {"style": "SolidLine", "color": "#000000", "widthF": _num(width)})
+        _sub(sh, "brush", {"style": "NoBrush", "color": "#000000"})
+        return sh
 
     # ============================================================== elementos
     @staticmethod
@@ -500,6 +557,11 @@ class QetProject:
                 c = copy.deepcopy(dt)
                 c.tag = "dynamic_elmt_text"
                 c.set("uuid", new_uuid())
+                # Flecha de llegada: QElectroTech sitúa el texto 'AlignRight' desde su borde izquierdo, encima
+                # de la flecha; se corre a la izquierda para que se lea.
+                if definition.get("link_type") == "previous_report" and c.get("Halignment") == "AlignRight" \
+                        and (c.findtext("info_name") or "") == "label":
+                    c.set("x", _num(float(c.get("x", 0)) - 32))
                 dyn.append(c)
         # Símbolos antiguos sin texto de etiqueta: se añade uno, como hace QElectroTech, para que se vea
         # la etiqueta (o, en un renvío, el 'folio-celda' del otro extremo).
@@ -643,7 +705,8 @@ class QetProject:
 
     def add_conductor(self, diagram: etree._Element, el1: etree._Element, t1: dict, el2: etree._Element, t2: dict,
                       num: str = "", color: str = "", section: str = "", function: str = "",
-                      voltage: str = "", cable: str = "") -> etree._Element:
+                      voltage: str = "", cable: str = "", line_color: str = "",
+                      line_color2: str = "") -> etree._Element:
         if el1 is el2 and t1["index"] == t2["index"]:
             raise QetError("No se puede conectar un borne consigo mismo")
         idx = self._end_index(diagram)
@@ -670,6 +733,10 @@ class QetProject:
                                "identificador; abre y guarda el proyecto en QElectroTech e inténtalo de nuevo")
             attrs[f"element{k}_label"] = self.element_label(el)
             attrs["terminalname" + k] = t["name"]
+        if line_color:  # color del trazo en QElectroTech
+            attrs["color"] = line_color
+            if line_color2:  # p. ej. verde/amarillo del conductor de protección
+                attrs.update({"bicolor": "true", "color2": line_color2, "dash-size": "2"})
         attrs.update({"x": "0", "y": "0", "uuid": new_uuid()})
         c = etree.Element("conductor", attrs)
         _sub(c, "sequentialNumbers")

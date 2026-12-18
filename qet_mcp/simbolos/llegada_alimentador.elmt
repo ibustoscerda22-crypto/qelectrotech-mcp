@@ -1,0 +1,18 @@
+<definition version="0.90" type="element" link_type="simple" width="20" height="40" hotspot_x="10" hotspot_y="30">
+    <uuid uuid="{86777394-ab01-4532-941d-288b51567ba7}"/>
+    <names>
+        <name lang="es">Llegada de alimentador</name>
+        <name lang="en">Incoming feeder</name>
+    </names>
+    <elementInformations/>
+    <informations>Símbolo generado por qelectrotech-mcp</informations>
+    <description>
+        <polygon x1="-4" y1="-30" x2="4" y2="-30" x3="0" y3="-22" closed="true" style="line-style:normal;line-weight:normal;filling:black;color:black" antialias="true"/>
+        <line x1="0" y1="-22" x2="0" y2="10" end1="none" end2="none" length1="1.5" length2="1.5" style="line-style:normal;line-weight:normal;filling:none;color:black" antialias="false"/>
+        <dynamic_text x="5" y="-32" z="3" text_width="-1" Halignment="AlignLeft" Valignment="AlignTop" frame="false" rotation="0" keep_visual_rotation="false" text_from="ElementInfo" uuid="{65b6cdf7-ba26-4f94-bf93-6cab6dcfcc05}" font="Arial,8,-1,5,50,0,0,0,0,0,Normal">
+            <text></text>
+            <info_name>label</info_name>
+        </dynamic_text>
+        <terminal uuid="{f87f05ad-0d64-4f53-851f-1f02ad40656c}" name="" x="0" y="10" orientation="s" type="Generic"/>
+    </description>
+</definition>
